@@ -498,6 +498,18 @@ jobs:
           # bindings copied in below) - bump it if those change, since
           # that changes what ends up in the cached directory.
           key: clang-arm64-${{ hashFiles('v8/tools/clang/scripts/update.py') }}-noasserts-notools-pic-v1
+      - name: python 3.11+ for clang build.py
+        # unconditional, so the later steps (gn, ninja, metagen) get the
+        # same python on a clang cache hit as on a miss.
+        # build.py (pinned by V8 15.7's DEPS) calls
+        # datetime.fromisoformat() on a git date ending in 'Z', which
+        # Python only accepts from 3.11; ubuntu-22.04-arm's system
+        # python3 is 3.10 (ValueError: Invalid isoformat string).
+        # VPYTHON_BYPASS below means build.py runs whatever python3 is
+        # first on PATH, which this step makes 3.12.
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: build bootstrap clang
         if: steps.clang-cache.outputs.cache-hit != 'true'
         env:
