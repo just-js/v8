@@ -7,7 +7,7 @@ env:
   # the exact V8 commit to build: Chrome Stable's (or, before Stable, the
   # Stable Cut's) V8 for this milestone, from chromiumdash fetch_releases.
   # Must be on branch-heads/$V8_VERSION (checked before checkout).
-  V8_COMMIT: "392e44423f46d75904da712fadea4c7d5d97967f" # 15.6.75.19, Chrome 156.0.8078.47 Stable
+  V8_COMMIT: "307108153d1e35e6e74528ee55f97b0cd59bf182" # 15.7.112.43, Chrome 157.0.8103.78 Stable
 
 defaults:
   run:
