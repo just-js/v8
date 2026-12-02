@@ -3,7 +3,7 @@ on:
   workflow_call:
 
 env:
-  V8_VERSION: "15.6"
+  V8_VERSION: "15.7"
   # the exact V8 commit to build: Chrome Stable's (or, before Stable, the
   # Stable Cut's) V8 for this milestone, from chromiumdash fetch_releases.
   # Must be on branch-heads/$V8_VERSION (checked before checkout).
