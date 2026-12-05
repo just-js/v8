@@ -1,0 +1,36 @@
+# "node" build variant: V8 configured the way Node.js 27 configures it by
+# default (nodejs/node v27.x: tools/v8_gypfiles/features.gypi defaults plus
+# configure.py configure_v8()), as a delta on each platform's args.*.gn.
+# Built only by .github/workflows/node-variants.yml (the node-variants
+# branch), never by build.yml. Comparison table: V8.md section 14 in the
+# sandbox repo; PLAN.md task 67 for ICU.
+#
+# Unlike args.mini.gni this OVERRIDES keys the base file sets (e.g.
+# v8_enable_pointer_compression), so the workflow drops every key named
+# here from the base file before appending this one; GN reassignment
+# semantics are never relied on.
+#
+# Left out on purpose: Temporal (Rust; to be built separately as a
+# temporal_capi static library, the way Node does), object print and
+# gdbjit (debugging aids), the sandbox (never, for lo). Sparkplug+ stays on:
+# V8's GN computes it with no arg to turn it off, unlike Node's gyp build.
+
+v8_enable_pointer_compression=false
+
+# async_hooks: Node enables JS promise hooks and gives promises one
+# embedder internal field.
+v8_enable_javascript_promise_hooks=true
+v8_promise_internal_field_count=1
+
+# hash flooding hardening
+v8_use_siphash=true
+v8_enable_seeded_array_index_hash=true
+
+v8_enable_extensible_ro_snapshot=false
+
+# Intl. ICU data stays outside the library (icu_use_data_file defaults to
+# true; the workflow publishes icudtl.dat and ICU's headers). With i18n on,
+# V8 also defaults v8_enable_ecma402_icu4x on, which pulls in the Rust crate
+# icu_capi: off, as in Node.
+v8_enable_i18n_support=true
+v8_enable_ecma402_icu4x=false

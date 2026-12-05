@@ -1,0 +1,25 @@
+# "node-pc" build variant: V8 configured the way Node.js 27 configures it
+# with ./configure --experimental-enable-pointer-compression (nodejs/node
+# v27.x configure.py configure_v8()): pointer compression in multi-cage
+# mode (each IsolateGroup gets its own 4 GB cage), not our shared cage.
+# Same as args.node.gni otherwise; see its header for how the workflow
+# applies it and what is left out.
+
+v8_enable_pointer_compression=true
+v8_enable_pointer_compression_shared_cage=false
+v8_enable_external_code_space=true
+v8_enable_31bit_smis_on_64bit_arch=true
+# Node's gyp default, never overridden; V8's GN would turn it on with
+# pointer compression + external code space.
+v8_enable_static_roots=false
+
+v8_enable_javascript_promise_hooks=true
+v8_promise_internal_field_count=1
+
+v8_use_siphash=true
+v8_enable_seeded_array_index_hash=true
+
+v8_enable_extensible_ro_snapshot=false
+
+v8_enable_i18n_support=true
+v8_enable_ecma402_icu4x=false

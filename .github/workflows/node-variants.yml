@@ -1,0 +1,193 @@
+name: v8 node variants (experiment)
+# Builds V8 the way Node.js 27 configures it, in two variants, for
+# comparison with our regular build (build.yml): args.node.gni (Node's
+# default: no pointer compression) and args.node-pc.gni (Node's
+# --experimental-enable-pointer-compression: multi-cage). Linux only for
+# now, one job per platform x variant so no job comes near GitHub's 6 h
+# limit. Lives on the node-variants branch; main's build.yml is untouched.
+# Setup steps are copied from build.yml's linux jobs (see the comments
+# there); this file only explains what differs.
+on:
+  push:
+    branches:
+      - node-variants
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: linux ${{ matrix.platform }} ${{ matrix.variant }}
+    runs-on: ${{ matrix.platform == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [x64, arm64]
+        variant: [node, node-pc]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v3
+      - name: V8 version and commit from build.yml
+        # one source of truth: whatever main's build.yml pins
+        run: |
+          sed -n 's/^  \(V8_VERSION\|V8_COMMIT\): *"\([^"]*\)".*/\1=\2/p' .github/workflows/build.yml | tee -a "$GITHUB_ENV"
+      - name: setup env
+        run: |
+          echo "$GITHUB_WORKSPACE/depot_tools" >> "$GITHUB_PATH"
+      - name: git config for cherry-pick identity
+        if: matrix.platform == 'arm64'
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+      # Caches are only restored here, never saved: a branch-scoped copy of
+      # a ~5.6 GB v8 checkout would push main's caches out of the 10 GB
+      # repo limit. A miss just fetches.
+      - name: restore depot_tools cache
+        id: depot-tools-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: depot_tools
+          key: depot_tools-linux-${{ matrix.platform }}-v1
+      - name: clone depot_tools
+        if: steps.depot-tools-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git
+      - name: clean depot_tools checkout
+        run: |
+          git -C depot_tools reset --hard
+          git -C depot_tools clean -fd
+      - name: init depot_tools
+        run: |
+          gclient
+      - name: restore v8 checkout cache
+        id: v8-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: v8
+          key: v8-src-linux-${{ matrix.platform }}-${{ env.V8_VERSION }}-${{ env.V8_COMMIT }}-v1
+      - name: fetch v8
+        if: steps.v8-cache.outputs.cache-hit != 'true'
+        run: |
+          # arm64: plain gcc/g++, as build.yml (some sub-builds read CC/CXX)
+          if [ "${{ matrix.platform }}" = arm64 ]; then export CC=gcc CXX=g++; fi
+          fetch v8
+          cd v8
+          git merge-base --is-ancestor $V8_COMMIT branch-heads/$V8_VERSION || { echo "V8_COMMIT $V8_COMMIT is not on branch-heads/$V8_VERSION"; exit 1; }
+          git checkout $V8_COMMIT
+          gclient sync
+      - name: apply v8 patches
+        run: |
+          for p in patches/*.patch; do
+            [ -e "$p" ] || continue
+            echo "applying $p"
+            git -C v8 apply "../$p"
+          done
+      - name: install build deps
+        run: |
+          if [ "${{ matrix.platform }}" = arm64 ]; then export CC=gcc CXX=g++; fi
+          cd v8
+          ./build/install-build-deps.sh
+          if [ "${{ matrix.platform }}" = arm64 ]; then sudo apt-get install -y lld; fi
+
+      # ---- arm64 only: bootstrap clang (no prebuilt from Google) ----
+      - name: patch clang build.py for gcc host bootstrap
+        if: matrix.platform == 'arm64'
+        run: |
+          cd v8
+          grep -q -- '-fcrash-diagnostics-dir' tools/clang/scripts/build.py
+          sed -i '/-fcrash-diagnostics-dir/d' tools/clang/scripts/build.py
+          if grep -q -- '-fcrash-diagnostics-dir' tools/clang/scripts/build.py; then
+            echo "::error::-fcrash-diagnostics-dir still present after patch" >&2
+            exit 1
+          fi
+      - name: restore bootstrap clang cache
+        if: matrix.platform == 'arm64'
+        id: clang-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: v8/third_party/llvm-build/Release+Asserts
+          key: clang-arm64-${{ hashFiles('v8/tools/clang/scripts/update.py') }}-noasserts-notools-pic-v1
+      - name: python 3.11+ for clang build.py
+        if: matrix.platform == 'arm64'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: build bootstrap clang
+        if: matrix.platform == 'arm64' && steps.clang-cache.outputs.cache-hit != 'true'
+        env:
+          CC: gcc
+          CXX: g++
+        run: |
+          cd v8
+          export VPYTHON_BYPASS="manually managed python not supported by chrome operations"
+          CMAKE_C_COMPILER=gcc CMAKE_CXX_COMPILER=g++ ./tools/clang/scripts/build.py --without-android --host-cc=gcc --host-cxx=g++ --without-fuchsia --use-system-cmake --disable-asserts --with-ml-inliner-model= --no-tools --pic
+          mkdir -p third_party/llvm-build/Release+Asserts/bindings/python/clang
+          cp third_party/llvm/clang/bindings/python/clang/*.py third_party/llvm-build/Release+Asserts/bindings/python/clang/
+      - name: metagen libclang args
+        if: matrix.platform == 'arm64'
+        run: |
+          llvm=$GITHUB_WORKSPACE/v8/third_party/llvm-build/Release+Asserts
+          ls -l $llvm/lib/libclang.so* $llvm/bindings/python/clang/cindex.py
+          echo "v8_metagen_libclang_so=\"$llvm/lib/libclang.so\"" > $GITHUB_WORKSPACE/args.libclang.gni
+          echo "v8_metagen_libclang_bindings_dir=\"$llvm/bindings/python\"" >> $GITHUB_WORKSPACE/args.libclang.gni
+
+      - name: compile v8 (${{ matrix.variant }})
+        run: |
+          cd v8
+          out=out.gn/linux.${{ matrix.platform }}.${{ matrix.variant }}
+          mkdir -p $out
+          base=$GITHUB_WORKSPACE/args.linux.${{ matrix.platform }}.gn
+          delta=$GITHUB_WORKSPACE/args.${{ matrix.variant }}.gni
+          # the delta overrides base keys: drop those keys from the base
+          # file instead of relying on GN reassignment
+          keys=$(sed -n 's/^\([a-z0-9_]*\) *=.*/\1/p' "$delta" | paste -sd'|')
+          { grep -Ev "^ *($keys) *=" "$base"; cat "$delta"; } > $out/args.gn
+          if [ "${{ matrix.platform }}" = arm64 ]; then cat $GITHUB_WORKSPACE/args.libclang.gni >> $out/args.gn; fi
+          cat $out/args.gn
+          gn gen $out
+          ninja v8_monolith -C $out
+          # what the variant actually resolved to, including GN-computed
+          # defaults (shared cage, short builtin calls, static roots, ...)
+          for k in v8_enable_pointer_compression v8_enable_pointer_compression_shared_cage \
+              v8_enable_external_code_space v8_enable_static_roots v8_enable_sandbox \
+              v8_enable_short_builtin_calls v8_enable_31bit_smis_on_64bit_arch v8_enable_maglev \
+              v8_enable_turbofan v8_enable_sparkplug v8_enable_webassembly \
+              v8_enable_javascript_promise_hooks v8_promise_internal_field_count v8_use_siphash \
+              v8_enable_seeded_array_index_hash v8_enable_extensible_ro_snapshot \
+              v8_enable_i18n_support v8_enable_ecma402_icu4x v8_enable_temporal_support \
+              icu_use_data_file icu_use_stub_data v8_enable_partition_alloc; do
+            gn args $out --list=$k --short
+          done | tee $GITHUB_WORKSPACE/resolved-args-linux-${{ matrix.platform }}-${{ matrix.variant }}.txt
+          ls -l $out/obj/libv8_monolith.a
+          gzip -9 -c $out/obj/libv8_monolith.a > $GITHUB_WORKSPACE/libv8_monolith-linux-${{ matrix.platform }}-${{ matrix.variant }}.a.gz
+          cp $out/args.gn $GITHUB_WORKSPACE/args-linux-${{ matrix.platform }}-${{ matrix.variant }}.gn
+      - name: package ICU data and headers
+        # once: the data file is the same little-endian icudtl.dat on every
+        # platform, and the headers are source
+        if: matrix.platform == 'x64' && matrix.variant == 'node'
+        run: |
+          cd v8
+          # what GN copies to the out dir on Linux (third_party/icu BUILD.gn:
+          # data_dir "common"), a prebuilt Chromium data file
+          cp third_party/icu/common/icudtl.dat $GITHUB_WORKSPACE/icudtl.dat
+          tar -zcf $GITHUB_WORKSPACE/icu-headers.tar.gz \
+            third_party/icu/source/common/unicode third_party/icu/source/i18n/unicode
+          ls -l $GITHUB_WORKSPACE/icudtl.dat $GITHUB_WORKSPACE/icu-headers.tar.gz
+      - name: upload static library
+        uses: actions/upload-artifact@v4
+        with:
+          name: libv8_monolith-linux-${{ matrix.platform }}-${{ matrix.variant }}
+          path: |
+            ${{ github.workspace }}/libv8_monolith-linux-${{ matrix.platform }}-${{ matrix.variant }}.a.gz
+            ${{ github.workspace }}/args-linux-${{ matrix.platform }}-${{ matrix.variant }}.gn
+            ${{ github.workspace }}/resolved-args-linux-${{ matrix.platform }}-${{ matrix.variant }}.txt
+      - name: upload ICU data and headers
+        if: matrix.platform == 'x64' && matrix.variant == 'node'
+        uses: actions/upload-artifact@v4
+        with:
+          name: icu
+          path: |
+            ${{ github.workspace }}/icudtl.dat
+            ${{ github.workspace }}/icu-headers.tar.gz
