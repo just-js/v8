@@ -76,26 +76,36 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   clean, mechanical patch that applies to real source," not as "V8
   compiles and runs correctly with it." Needs a real build (via
   `tools/build-linux-local.js`/CI) before being trusted in production.
-- **[`14.8-object-h-missing-nullptr-t.patch`](14.8-object-h-missing-nullptr-t.patch)**
-  — `include/v8-object.h` at `branch-heads/14.8` uses a bare `nullptr_t`
-  (`AccessorNameGetterCallback getter, nullptr_t setter = nullptr` at
-  line 408) with no `#include <cstddef>` anywhere in its own include
-  chain — real, confirmed build failure on this project's clang+libc++
-  toolchain (`error: unknown type name 'nullptr_t'; did you mean
-  'std::nullptr_t'?`), not guessed: fetched the real
-  `branch-heads/14.8` header directly and confirmed the missing include.
-  `include/v8-template.h` hits the exact same error at ~15 more call
-  sites — but it already has `#include <cstddef>` itself and still
-  fails, because `<cstddef>` only guarantees `std::nullptr_t`, not an
-  unqualified `::nullptr_t` in the global/`v8` namespace (some
-  toolchains inject that as an extension, this one doesn't). Since
-  `v8-template.h` includes `v8-object.h` first, fixing it there once
-  covers both files rather than patching every call site individually:
-  adds `#include <cstddef>` plus `using std::nullptr_t;` inside
-  `namespace v8 { ... }`, right after the opening brace. Verified the
-  fix compiles in isolation (a standalone `using std::nullptr_t;`
-  translation unit) before trusting it; not yet confirmed against a
-  real CI run.
+  **Update 2026-12-05** (read against `repos/lo/v8`, V8 15.x, and
+  `branch-heads/15.9`/`main` headers):
+  - **Compatibility with the official API.** Source-compatible: the new
+    constructor parameter defaults to `kYes`, so every existing caller
+    (V8's own `CFunctionInfoImpl` behind `CFunction::Make`/
+    `CFunctionBuilder`, as Node and Blink use, or a direct construction)
+    compiles unchanged, and all three compiler changes are guarded by
+    `HasReceiverArg()`, so `kYes` signatures get the same TurboFan graph as
+    unpatched V8. Not ABI-compatible: the constructor's mangled symbol
+    changes (`repos/lo/runtime/lo.dynlist` exports the five-argument form)
+    and the class gains `has_receiver_`, so code built against *unpatched*
+    headers can't link against this repo's `libv8_monolith.a`. Our releases
+    ship the patched headers (`include.tar.gz`), so the release as a set is
+    consistent. Node builds its own V8 and is unaffected. Upstream still has
+    no equivalent (15.9 and `main`: the four-argument constructor only).
+  - **Open question (1) answered: Maglev needs no change.** Nothing under
+    `src/maglev` reads `CFunctionInfo` or the fast-call overloads; TurboFan
+    is the only tier that compiles fast calls, and `js-call-reducer.cc`
+    covers it.
+  - **Gap: wasm's fast-API import path assumes a receiver.**
+    `src/wasm/module-instantiate.cc` (~line 281) checks arity as
+    `info->ArgumentCount() - 1` and reads argument types from index 1, and
+    `src/compiler/turboshaft/wasm-wrappers-inl.h` passes every
+    `ArgumentCount()` argument. A `kNo` function imported into wasm with its
+    real parameter list fails the arity check and falls back to the generic
+    (slow) import call, which is safe. Only a wasm signature declared with
+    one parameter too few would pass the check and then call C with its
+    arguments shifted. Matters only if `lo`'s FFI `kHasReceiver=false`
+    bindings are imported into wasm with `--wasm-unsafe-fast-api-wrapper`;
+    the fix would be the same `HasReceiverArg()` guard in those two places.
 - **[`14.8-template-h-cast-function-type-mismatch.patch`](14.8-template-h-cast-function-type-mismatch.patch)**
   — **regenerated for 14.9** (2026-08-22): `tools/check-patches.js`
   caught this one failing to apply too, in the same 14.9 check that found
@@ -171,6 +181,36 @@ the right `a/`/`b/` format). Test it actually applies before committing:
 
 ## obsoleted
 
+- **[`14.8-object-h-missing-nullptr-t.patch.obsolete-at-15.9`](14.8-object-h-missing-nullptr-t.patch.obsolete-at-15.9)**
+  — **obsolete, renamed out of the `*.patch` glob at 15.9** (2026-12-04): it
+  stopped applying against 15.9 (`4593f4dc`, 15.9.128.11) only because upstream
+  added `#include <type_traits>` where the patch adds `<cstddef>`, but the fix
+  itself had been redundant for a long time. Checked against each
+  `branch-heads/*` copy of `include/v8-object.h` and `include/v8-template.h`:
+  14.8 has 25 bare `nullptr_t` uses; from 14.9 every one is spelled
+  `std::nullptr_t`; from 15.3 the `nullptr_t setter` overloads are gone
+  entirely (0 uses of `nullptr_t` in either header at 15.3-15.9). The patch
+  kept applying (an unused `using std::nullptr_t;`) through 15.8. Original
+  entry, for history:
+  — `include/v8-object.h` at `branch-heads/14.8` uses a bare `nullptr_t`
+  (`AccessorNameGetterCallback getter, nullptr_t setter = nullptr` at
+  line 408) with no `#include <cstddef>` anywhere in its own include
+  chain — real, confirmed build failure on this project's clang+libc++
+  toolchain (`error: unknown type name 'nullptr_t'; did you mean
+  'std::nullptr_t'?`), not guessed: fetched the real
+  `branch-heads/14.8` header directly and confirmed the missing include.
+  `include/v8-template.h` hits the exact same error at ~15 more call
+  sites — but it already has `#include <cstddef>` itself and still
+  fails, because `<cstddef>` only guarantees `std::nullptr_t`, not an
+  unqualified `::nullptr_t` in the global/`v8` namespace (some
+  toolchains inject that as an extension, this one doesn't). Since
+  `v8-template.h` includes `v8-object.h` first, fixing it there once
+  covers both files rather than patching every call site individually:
+  adds `#include <cstddef>` plus `using std::nullptr_t;` inside
+  `namespace v8 { ... }`, right after the opening brace. Verified the
+  fix compiles in isolation (a standalone `using std::nullptr_t;`
+  translation unit) before trusting it; not yet confirmed against a
+  real CI run.
 - **[`14.7-bigint-missing-memory-include.patch.obsolete-at-14.9`](14.7-bigint-missing-memory-include.patch.obsolete-at-14.9)**
   — **obsolete, renamed out of the `*.patch` glob so it's no longer
   applied, kept for reference/history rather than deleted.**

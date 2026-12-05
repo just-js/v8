@@ -116,6 +116,22 @@ API rate limit; public repos work without one.
 
 ## miscellanous
 
+- **[`chrome-schedule.js`](chrome-schedule.js)** - downloads Chrome's
+  milestone schedule and Stable/Beta release history (chromiumdash, Linux)
+  with the V8 commit and version each release ships, plus this repo's
+  release tags and what `main` pins, into [`../SCHEDULE.json`](../SCHEDULE.json),
+  and renders [`../SCHEDULE.md`](../SCHEDULE.md) from it: upcoming
+  milestones (branch point, Beta, Stable Cut, Stable, latest Beta's V8) and
+  released ones, flagging a release or `main` pin that a newer Stable has
+  passed (⚠). Merges with the previous JSON, so history chromiumdash drops
+  is kept; V8 versions come from gitiles, one lookup per new commit.
+  Rewrites the files only when the data changed; `--check` exits 1 if
+  they would change (for a scheduled job). Since Chrome 153 a milestone
+  reaches Stable every two weeks.
+  ```
+  node tools/chrome-schedule.js
+  node tools/chrome-schedule.js --check
+  ```
 - **[`check-patches.js`](check-patches.js)** - before bumping
   `V8_VERSION`, checks whether every patch in [`../patches/`](../patches/)
   still applies cleanly against a target version's real source (fetched
