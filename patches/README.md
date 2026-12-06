@@ -29,6 +29,31 @@ the right `a/`/`b/` format). Test it actually applies before committing:
 
 ## current
 
+- **[`15.9-no-boringssl-sha256.patch`](15.9-no-boringssl-sha256.patch)**
+  — keeps BoringSSL out of `libv8_monolith.a`. V8 15.9 (v8/v8
+  `16b1ab066ca5`, "Reland: Use BoringSSL for SHA-256", 2026-11-05) replaced
+  V8's own software SHA-256 (`src/utils/sha-256.cc`, used by `SHA256_hash`
+  and the code cache's `SerializedCodeData::SourceHash`) with BoringSSL's
+  hardware-accelerated one, adding `//third_party/boringssl` to
+  `v8_base_without_compiler` (Node's OpenSSL instead under
+  `build_with_node`). Upstream's reason is Chrome speed (Speedometer3
+  Editor-CodeMirror −5.6% with `--code-cache-source-hash-sha256`). Since
+  the monolith is a complete static library, every 15.9 build of ours
+  carried all of BoringSSL (~1,170 `SSL_`/`BIO_`/`EVP_`/`CRYPTO_`
+  functions), which collides or mixes with OpenSSL in anything that also
+  links it (seen building Node against our library; `lo`'s `lib/libssl`
+  binding links OpenSSL). Upstream kept the software implementation for
+  ppc64/s390x/loong64 behind one macro, `V8_BORINGSSL_SHA256` in
+  `src/utils/sha-256.h`, so this patch sets it to 0 everywhere and drops
+  the dependency from `BUILD.gn`; `code-serializer.cc` needs no change (with
+  the macro 0, `sha-256.h` declares V8's own `SHA256_Init`/`Update`/`Final`
+  under the names it calls). Generated from 15.9's real `BUILD.gn` and
+  `sha-256.h` (commit `4593f4dc`), `tools/check-patches.js` clean; the
+  software `sha-256.cc` compiled standalone with the macro at 0 gives the
+  FIPS 180-2 `"abc"` vector. Cost: SHA-256 in software (code-cache source
+  hashing only). DEPS still fetches `third_party/boringssl`; nothing links
+  it.
+
 - **[`15.3-cfunctioninfo-has-receiver-kno.patch`](15.3-cfunctioninfo-has-receiver-kno.patch)**
   — not a bug fix like the others here, a real feature addition: adds
   `CFunctionInfo::HasReceiver` (`kYes`/`kNo`, defaulting to `kYes` —

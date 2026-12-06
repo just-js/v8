@@ -1,0 +1,41 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 091e894..d25a816 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -7418,14 +7418,8 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "//third_party/highway:libhwy",
+   ]
+ 
+-  if (current_cpu != "ppc64" && current_cpu != "s390x" &&
+-      current_cpu != "loong64") {
+-    if (defined(build_with_node) && build_with_node) {
+-      deps += [ "$node_openssl_path" ]
+-    } else {
+-      deps += [ "//third_party/boringssl" ]
+-    }
+-  }
++  # just-js/v8: no BoringSSL/OpenSSL dependency; src/utils/sha-256.h always
++  # uses V8's own SHA-256 (see the comment there).
+ 
+   # With checked-in headers, link generated definitions through :v8_base.
+   # A dependency here would make every compile wait for run_torque.
+diff --git a/src/utils/sha-256.h b/src/utils/sha-256.h
+index 6964a91..5bd0e9a 100644
+--- a/src/utils/sha-256.h
++++ b/src/utils/sha-256.h
+@@ -10,12 +10,10 @@
+ 
+ #include "include/v8config.h"
+ 
+-#if !defined(V8_HOST_ARCH_PPC64) && !defined(V8_HOST_ARCH_S390X) && \
+-    !defined(V8_HOST_ARCH_LOONG64)
+-#define V8_BORINGSSL_SHA256 1
+-#else
++// just-js/v8: always V8's own software SHA-256, so libv8_monolith.a does not
++// carry BoringSSL (BUILD.gn no longer depends on it). Upstream uses BoringSSL
++// here since 15.9 (v8/v8 16b1ab066ca5) except on ppc64/s390x/loong64.
+ #define V8_BORINGSSL_SHA256 0
+-#endif
+ 
+ const size_t kSizeOfSha256Digest = 32;
+ const size_t kSizeOfFormattedSha256Digest = (kSizeOfSha256Digest * 2) + 1;
