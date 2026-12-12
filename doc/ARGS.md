@@ -67,6 +67,7 @@ emulator) — not a mode this repo uses.
 | `v8_enable_snapshot_compression` | `false` | *(unset)* | `false` | Gzip-compress the startup snapshot blob — smaller binary, slower deserialize at every isolate startup. Real default is already `false` regardless of platform, so the explicit `false` on linux/win is redundant, and mac's omission is harmless for the same reason. |
 | `is_cfi` | *(unset)* | `false` | *(unset)* | Control Flow Integrity instrumentation (protects virtual calls/casts). Off by default anywhere; only set explicitly on mac. **Open question, not resolved here:** unclear from these files alone whether mac-only is deliberate or incidental — flagging rather than assuming. |
 | `is_asan` | *(unset)* | `false` | *(unset)* | AddressSanitizer instrumentation. Same mac-only-and-unexplained situation as `is_cfi` above. |
+| `target_march` | `"x86-64-v3"` / *(unset)* | `"x86-64-v3"` / *(unset)* | `"x86-64-v3"` / *(unset)* | Not a Chromium arg: added by [`patches/15.9-target-march.patch`](../patches/15.9-target-march.patch). The oldest CPU the library runs on, as `-march=` on target toolchains. x64 is raised from Chromium's `-msse3` to x86-64-v3 (AVX2, BMI2, FMA: Haswell, Zen 1 and later), the same baseline as lo's own `CPUFLAGS`; arm64 keeps Chromium's default (armv8-a on Linux, apple-m1 on mac). |
 
 ## External links
 

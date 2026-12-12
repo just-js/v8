@@ -29,6 +29,26 @@ the right `a/`/`b/` format). Test it actually applies before committing:
 
 ## current
 
+- **[`15.9-target-march.patch`](15.9-target-march.patch)** — adds a GN
+  arg, `target_march`, that sets the oldest CPU the built library runs on.
+  Chromium has no args.gn option for extra compiler flags: x64 always gets
+  `-msse3` (`build/config/compiler_cpu_abi.gn`), and only ChromeOS can pick
+  a CPU (`cros_target_cpu_arch`). The patch appends a generic version of
+  that ChromeOS code to `build/config/compiler_cpu_abi.gn`: `-march=$target_march`
+  (`/clang:-march=...` for clang-cl on Windows) on target toolchains whose
+  `current_cpu` is `target_cpu`, so it reaches V8 and its third-party code
+  (abseil, simdutf, highway). `args.{linux,mac,win}.x64.gn` set
+  `target_march="x86-64-v3"` (AVX2, BMI2, FMA: Haswell, Zen 1 and later);
+  arm64 keeps Chromium's armv8-a / apple-m1 defaults. In a native build,
+  host tools (`mksnapshot`, `torque`) get the flag too and run on the build
+  machine; every GitHub x64 runner has AVX2. The mac x64 cross build from
+  arm64 builds `mksnapshot` with `clang_arm64_v8_x64`, which the
+  `current_cpu` check excludes, so nothing runs under Rosetta. V8's JIT is
+  unaffected: it picks CPU features at run time. Matches lo's own
+  `CPUFLAGS` (repos/lo Makefile, `lib/build.js`, `build.cmd`). Checked
+  against `build/` at `af992619fc48` (V8 15.9.128.52's DEPS): applies with
+  `git apply`, and the result passes `gn format --dry-run`. Not yet built.
+
 - **[`15.9-no-boringssl-sha256.patch`](15.9-no-boringssl-sha256.patch)**
   — keeps BoringSSL out of `libv8_monolith.a`. V8 15.9 (v8/v8
   `16b1ab066ca5`, "Reland: Use BoringSSL for SHA-256", 2026-11-05) replaced
@@ -52,7 +72,13 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   software `sha-256.cc` compiled standalone with the macro at 0 gives the
   FIPS 180-2 `"abc"` vector. Cost: SHA-256 in software (code-cache source
   hashing only). DEPS still fetches `third_party/boringssl`; nothing links
-  it.
+  it. **Retire at 16.x:** V8 16.1 replaces the hard-coded macro with a GN
+  arg, `v8_use_openssl` (`gni/v8.gni`; default on with `build_with_chromium`,
+  `build_with_node` or `checkout_boringssl`), which embedders can set false
+  for the software SHA-256. Set `v8_use_openssl = false` in `args.*.gn`
+  instead of carrying this patch. Details, including Node's gyp side and the
+  `--code-cache-source-hash-sha256` flag (shipped, on by default):
+  `/root/cloned/claude/V8.md` §15.
 
 - **[`15.3-cfunctioninfo-has-receiver-kno.patch`](15.3-cfunctioninfo-has-receiver-kno.patch)**
   — not a bug fix like the others here, a real feature addition: adds
