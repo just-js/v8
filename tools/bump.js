@@ -5,7 +5,7 @@
 // push main, which starts the push build (push.yml). Node 20+, no
 // dependencies.
 //
-// usage: node tools/bump.js [--dry-run] [--commit <sha>] <version>
+// usage: node tools/bump.js [--dry-run | --local] [--commit <sha>] <version>
 //   e.g. node tools/bump.js 15.7
 //
 //   --commit   the V8 commit to pin. Default: Chrome's newest Stable release
@@ -13,13 +13,19 @@
 //              if it isn't on Stable yet, from chromiumdash.appspot.com
 //   --dry-run  do every check and show the diff; commit and push nothing,
 //              and leave the working tree as it was
+//   --local    do every check and write the bumped files, but commit and
+//              push nothing, so the bump can go out with other changes
+//              (e.g. a patch retired for the new version) in a push of
+//              your own. Local main may be ahead of origin/main (not
+//              behind it), and staged changes are left alone
 //
 // The same version with a different commit is a re-pin (e.g. from the
 // Beta/Stable Cut build to the Stable one). The commit must be on
 // branch-heads/<version> (checked on GitHub's v8/v8 mirror). Edits already
 // made are fine as long as they are exactly that bump: each file must equal
 // HEAD's copy with the bump applied, so nothing else rides along. Refuses
-// unless on main, level with origin/main, with nothing staged.
+// unless on main, level with origin/main, with nothing staged (--local: on
+// main, with origin/main an ancestor of it).
 
 import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -70,25 +76,33 @@ async function chromeRelease (milestone) {
 // parse args
 const args = process.argv.slice(2)
 let dryRun = false
+let local = false
 let commitArg = null
 const rest = []
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--dry-run') dryRun = true
+  else if (args[i] === '--local') local = true
   else if (args[i] === '--commit') commitArg = args[++i]
   else if (args[i].startsWith('--')) rest.push(null)
   else rest.push(args[i])
 }
 const [version] = rest
-if (rest.length !== 1 || !/^\d+\.\d+$/.test(version || '') || (commitArg !== null && !/^[0-9a-f]{40}$/.test(commitArg))) {
-  fail('usage: node tools/bump.js [--dry-run] [--commit <40-char sha>] <version>   (e.g. 15.7)')
+if (rest.length !== 1 || (dryRun && local) || !/^\d+\.\d+$/.test(version || '') || (commitArg !== null && !/^[0-9a-f]{40}$/.test(commitArg))) {
+  fail('usage: node tools/bump.js [--dry-run | --local] [--commit <40-char sha>] <version>   (e.g. 15.7)')
 }
 
 if (git('branch', '--show-current') !== 'main') fail('not on main')
 git('fetch', '-q', 'origin')
-if (git('rev-parse', 'main') !== git('rev-parse', 'origin/main')) {
+if (local) {
+  try {
+    git('merge-base', '--is-ancestor', 'origin/main', 'main')
+  } catch {
+    fail('local main is behind origin/main or has diverged from it; pull first')
+  }
+} else if (git('rev-parse', 'main') !== git('rev-parse', 'origin/main')) {
   fail('local main is not origin/main; pull or push first')
 }
-const staged = git('diff', '--cached', '--name-only')
+const staged = local ? '' : git('diff', '--cached', '--name-only')
 if (staged) fail(`changes are staged; unstage them first:\n${staged}`)
 
 const headYml = headFile(YML)
@@ -150,6 +164,13 @@ if (dryRun) {
   console.log(git('diff', '--', YML, README))
   for (const [path, text] of Object.entries(original)) writeFileSync(path, text)
   console.log(`would commit "${subject}" (${what}) and push main; working tree restored`)
+  process.exit(0)
+}
+
+if (local) {
+  console.log(git('diff', '--', YML, README))
+  console.log(`wrote ${what} to ${YML} and ${README}; nothing committed or pushed`)
+  console.log(`suggested commit subject: ${subject}`)
   process.exit(0)
 }
 

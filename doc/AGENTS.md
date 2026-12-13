@@ -39,7 +39,7 @@ Chrome ships a milestone every 2 weeks; V8 `x.y` is Chrome milestone
   (release, bump loop, patch check). Other agents ignore them.
 - Scripts, all agent-independent:
   - `tools/release.js`: tag + push + publish the release (exists).
-  - `tools/bump.js`: bump `V8_VERSION` and the README links, commit, push (exists).
+  - `tools/bump.js`: bump `V8_VERSION` and the README links, commit, push (exists; `--local` writes the files only, for a bump that has to go out in one push with other commits, e.g. a retired patch).
   - `tools/check-patches.js`: do our patches apply to a version or commit (exists).
   - `tools/v8-schedule.js`: per milestone, planned dates, Stable shipped +
     V8 hash, and our bump/CI/tag/release state (to write).

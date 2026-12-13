@@ -55,7 +55,7 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   (run 49039139179): linux x64/arm64, mac arm64 and windows x64 green, so
   clang-cl takes `/clang:-march=`; mac x64 failed as above. Lands with 16.0.
 
-- **[`15.9-no-boringssl-sha256.patch`](15.9-no-boringssl-sha256.patch)**
+- **[`15.9-no-boringssl-sha256.patch.obsolete-at-16.0`](15.9-no-boringssl-sha256.patch.obsolete-at-16.0)**
   — keeps BoringSSL out of `libv8_monolith.a`. V8 15.9 (v8/v8
   `16b1ab066ca5`, "Reland: Use BoringSSL for SHA-256", 2026-11-05) replaced
   V8's own software SHA-256 (`src/utils/sha-256.cc`, used by `SHA256_hash`
@@ -78,11 +78,17 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   software `sha-256.cc` compiled standalone with the macro at 0 gives the
   FIPS 180-2 `"abc"` vector. Cost: SHA-256 in software (code-cache source
   hashing only). DEPS still fetches `third_party/boringssl`; nothing links
-  it. **Retire at 16.x:** V8 16.1 replaces the hard-coded macro with a GN
+  it. **Retired at 16.0 (2026-12-13):** `check-patches.js 16.0` failed on
+  both files because upstream already replaced the hard-coded macro with a GN
   arg, `v8_use_openssl` (`gni/v8.gni`; default on with `build_with_chromium`,
-  `build_with_node` or `checkout_boringssl`), which embedders can set false
-  for the software SHA-256. Set `v8_use_openssl = false` in `args.*.gn`
-  instead of carrying this patch. Details, including Node's gyp side and the
+  `build_with_node` or `checkout_boringssl`, off on ppc64/s390x/loong64),
+  which embedders can set false for the software SHA-256. We expected it at
+  16.1 (first seen on node-v8 canary); it is already on `branch-heads/16.0`
+  (16.0.141.21): `BUILD.gn` adds the BoringSSL/Node-OpenSSL dep and the
+  `V8_USE_OPENSSL` define only `if (v8_use_openssl)`, `globals.h` defaults
+  the define to 0, and `sha-256.cc` compiles its own implementation under
+  `#if !V8_USE_OPENSSL`. All six `args.*.gn` now set
+  `v8_use_openssl=false` instead (`args.mini.gni` inherits it). Details, including Node's gyp side and the
   `--code-cache-source-hash-sha256` flag (shipped, on by default):
   `/root/cloned/claude/V8.md` §15.
 

@@ -25,6 +25,9 @@ v8_imminent_deprecation_warnings=false
 v8_monolithic=true
 v8_target_cpu="arm64"
 v8_use_external_startup_data=false
+# software SHA-256, no BoringSSL in libv8_monolith.a (GN arg since V8 16.0;
+# replaced patches/15.9-no-boringssl-sha256.patch, see patches/README.md)
+v8_use_openssl=false
 v8_enable_backtrace = false
 # cppgc's own caged heap is a separate reservation from
 # v8_enable_sandbox/v8_enable_pointer_compression above - defaults on
