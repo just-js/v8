@@ -37,9 +37,13 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   that ChromeOS code to `build/config/compiler_cpu_abi.gn`: `-march=$target_march`
   (`/clang:-march=...` for clang-cl on Windows) on target toolchains whose
   `current_cpu` is `target_cpu`, so it reaches V8 and its third-party code
-  (abseil, simdutf, highway). `args.{linux,mac,win}.x64.gn` set
+  (abseil, simdutf, highway). `args.{linux,win}.x64.gn` set
   `target_march="x86-64-v3"` (AVX2, BMI2, FMA: Haswell, Zen 1 and later);
-  arm64 keeps Chromium's armv8-a / apple-m1 defaults. In a native build,
+  arm64 keeps Chromium's armv8-a / apple-m1 defaults. **Not mac x64:** CI
+  builds it on an arm64 runner and its lo smoke test runs under Rosetta,
+  where a v3 V8 made `lo eval "console.log('hello')"` exit 0 with no
+  output (run 49039139179, cause unconfirmed; the sse3 V8 passed the same
+  step). Not a priority platform, so it keeps Chromium's `-msse3`. In a native build,
   host tools (`mksnapshot`, `torque`) get the flag too and run on the build
   machine; every GitHub x64 runner has AVX2. The mac x64 cross build from
   arm64 builds `mksnapshot` with `clang_arm64_v8_x64`, which the
@@ -47,7 +51,9 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   unaffected: it picks CPU features at run time. Matches lo's own
   `CPUFLAGS` (repos/lo Makefile, `lib/build.js`, `build.cmd`). Checked
   against `build/` at `af992619fc48` (V8 15.9.128.52's DEPS): applies with
-  `git apply`, and the result passes `gn format --dry-run`. Not yet built.
+  `git apply`, and the result passes `gn format --dry-run`. Built on main
+  (run 49039139179): linux x64/arm64, mac arm64 and windows x64 green, so
+  clang-cl takes `/clang:-march=`; mac x64 failed as above. Lands with 16.0.
 
 - **[`15.9-no-boringssl-sha256.patch`](15.9-no-boringssl-sha256.patch)**
   — keeps BoringSSL out of `libv8_monolith.a`. V8 15.9 (v8/v8

@@ -9,9 +9,6 @@ is_debug=false
 strip_debug_info=true
 symbol_level=0
 target_cpu="x64"
-# oldest CPU the library runs on: x86-64-v3 = AVX2, BMI2, FMA (Haswell, Zen 1
-# and later), instead of Chromium's -msse3. patches/15.9-target-march.patch
-target_march="x86-64-v3"
 target_os="mac"
 treat_warnings_as_errors=false
 use_custom_libcxx=false
