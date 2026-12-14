@@ -5,11 +5,11 @@
     "https://chromiumdash.appspot.com/fetch_releases?platform=Linux",
     "https://chromium.googlesource.com/v8/v8/+/"
   ],
-  "updated": "2026-12-04",
+  "updated": "2026-12-14",
   "main": {
-    "commit": "dc1123aa9035a77abe712711f1549378f64d5c88",
-    "version": "15.8",
-    "v8_commit": "87d7094b57ea42ac78cc43b88db46808eca9829f"
+    "commit": "37a5e2862d4dea4c51c87c4600f6052e5443f036",
+    "version": "16.0",
+    "v8_commit": "f5349d9e6131bae953ae813abecd43949782069b"
   },
   "milestones": [
     {
@@ -3255,6 +3255,7 @@
         "final_beta": "2026-11-18",
         "final_beta_cut": "2026-12-01",
         "latest_beta": "2026-12-10",
+        "next_stable_refresh": "2026-12-15",
         "stable_cut": "2026-12-01",
         "stable_date": "2026-12-08",
         "stable_refresh_first": "2026-12-15"
@@ -3280,9 +3281,20 @@
           "date": "2026-11-24",
           "v8_commit": "4593f4dc1e9b7c400645778417f394ba6d52f64b",
           "v8_version": "15.9.128.11"
+        },
+        {
+          "channel": "Stable",
+          "chrome": "159.0.8154.58",
+          "date": "2026-12-08",
+          "v8_commit": "f2f87d7723b08e31fde6cca9148937ce907309cf",
+          "v8_version": "15.9.128.52"
         }
       ],
-      "release": null
+      "release": {
+        "tag": "15.9",
+        "commit": "b672b63460e5bc067954e411bf77f04a3466dc00",
+        "v8_commit": "f2f87d7723b08e31fde6cca9148937ce907309cf"
+      }
     },
     {
       "milestone": 160,
@@ -3313,6 +3325,13 @@
           "date": "2026-12-02",
           "v8_commit": "fcc085b0cc9acb2dad678d4121b4c8aa5d7ec078",
           "v8_version": null
+        },
+        {
+          "channel": "Beta",
+          "chrome": "160.0.8195.19",
+          "date": "2026-12-09",
+          "v8_commit": "f5349d9e6131bae953ae813abecd43949782069b",
+          "v8_version": "16.0.141.13"
         }
       ],
       "release": null
@@ -3391,6 +3410,24 @@
         "stable_refresh_first": "2027-03-09",
         "stable_refresh_second": "2027-03-16",
         "stable_refresh_third": "2027-03-23"
+      },
+      "releases": [],
+      "release": null
+    },
+    {
+      "milestone": 165,
+      "v8": "16.5",
+      "schedule": {
+        "branch_point": "2027-02-22",
+        "earliest_beta": "2027-02-24",
+        "early_stable": "2027-03-03",
+        "early_stable_cut": "2027-03-02",
+        "final_beta": "2027-03-03",
+        "final_beta_cut": "2027-03-09",
+        "latest_beta": "2027-03-18",
+        "stable_cut": "2027-03-09",
+        "stable_date": "2027-03-16",
+        "stable_refresh_first": "2027-03-23"
       },
       "releases": [],
       "release": null
