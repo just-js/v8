@@ -20,6 +20,26 @@ waiting on/consuming a GitHub Actions run.
   node tools/build-mac-local.js arm64        # or x64, defaults to 15.2
   node tools/build-mac-local.js arm64 15.2
   ```
+  Options for testing a patch against a baseline (2026-12-20):
+  - `--skip-patch <file>` (repeatable): build without that `patches/*.patch`.
+  - `--save-d8 <label>`: copies `d8` to `build/d8.<label>`.
+  - `--tests`: also builds `unittests` and `d8` in `out.gn/<platform>.test` (V8's standard config with
+    `dcheck_always_on`, not lo's args) and runs `tools/run-tests.py` on `unittests`, `mjsunit` and selected test262
+    directories. Results go to `build/tests-<platform>.json`.
+  - Each run re-applies every patch, rewriting a widely included header, so a second run recompiles most of V8.
+- **[`use-counter-mac.js`](use-counter-mac.js)** - macOS only. Tests and benchmarks
+  `patches/16.0-use-counter-skip-without-callback.patch`:
+  - a baseline build without it (`build/d8.base`)
+  - a patched build with V8's tests (`build/d8.patched`, `build/tests-<platform>.json`)
+  - `bench-use-counters.js` on both d8s, alternating, giving per-case medians and patched/base ratios in
+    `build/use-counter-results.txt`
+  ```
+  node tools/use-counter-mac.js              # arm64, 16.0; long first run (checkout + 3 builds)
+  node tools/use-counter-mac.js --bench-only --runs 7
+  ```
+- **[`bench-use-counters.js`](bench-use-counters.js)** - micro-benchmark of builtins with Torque's
+  `@incrementUseCounter` (`Promise.withResolvers`, `Promise.try`, `Set#union`, `toSorted`, iterator helpers),
+  with `Promise.resolve` as a control. Runs under d8, node and lo; prints ns per call.
 - **[`build-linux-local.js`](build-linux-local.js)** - Linux
   only. Mirrors `build.yml`'s `build-linux-x64`/`build-linux-arm64` jobs
   step-for-step, including arm64's real extra cost: Chromium only

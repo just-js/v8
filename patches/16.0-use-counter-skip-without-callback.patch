@@ -1,0 +1,157 @@
+[torque] Skip the use counter runtime call when no callback is registered
+
+Builtins declared with @incrementUseCounter (Promise.withResolvers,
+Promise.try, Promise.any, Set methods, iterator helpers, Array by-copy
+methods, ...) start with an unconditional
+CallRuntime(Runtime::kIncrementUseCounter). For builtins,
+Isolate::CountUsage only forwards to the embedder's use counter callback
+(they always run with a context and outside GC), so without a callback
+the call into C++ does nothing. Embedders that register none (d8, Node.js,
+others) pay it on every call.
+
+Add CodeStubAssembler::IncrementUseCounter, which loads the callback
+through a new ExternalReference (use_counter_callback_address, like
+promise_hook_flags_address) and calls the runtime only when it is set,
+and emit it from Torque for @incrementUseCounter. Behaviour with a
+callback registered is unchanged; a callback registered later is seen
+on the next call.
+
+Found profiling Node's Web Streams on an embedder without a callback:
+DefaultReadRequest calls Promise.withResolvers() for every read() that
+waits, and the runtime call was ~3% of a tee benchmark on arm64.
+
+Applies to V8 16.0 (f5349d9e6) and main (99177362a), 2026-12-20.
+Enabled 2026-12-20 for a first CI build; not yet compiled anywhere before that.
+Test and benchmark on macOS: tools/use-counter-mac.js.
+
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -1924,6 +1924,10 @@
+     return offsetof(Isolate, promise_hook_flags_);
+   }
+ 
++  Address use_counter_callback_address() {
++    return reinterpret_cast<Address>(&use_counter_callback_);
++  }
++
+   Address async_event_delegate_address() {
+     return reinterpret_cast<Address>(&async_event_delegate_);
+   }
+--- a/src/codegen/external-reference.h
++++ b/src/codegen/external-reference.h
+@@ -50,6 +50,7 @@
+   V(exception_address, "Isolate::exception")                                   \
+   V(address_of_pending_message, "address_of_pending_message")                  \
+   V(promise_hook_flags_address, "Isolate::promise_hook_flags_address()")       \
++  V(use_counter_callback_address, "Isolate::use_counter_callback_address()")   \
+   V(async_event_delegate_address, "Isolate::async_event_delegate_address()")   \
+   V(debug_is_active_address, "Debug::is_active_address()")                     \
+   V(debug_hook_on_function_call_address,                                       \
+--- a/src/codegen/external-reference.cc
++++ b/src/codegen/external-reference.cc
+@@ -1471,6 +1471,11 @@
+   return ExternalReference(isolate->promise_hook_flags_address());
+ }
+ 
++ExternalReference ExternalReference::use_counter_callback_address(
++    Isolate* isolate) {
++  return ExternalReference(isolate->use_counter_callback_address());
++}
++
+ ExternalReference
+ ExternalReference::compare_operation_feedback_transition_table() {
+   return ExternalReference(CompareOperationFeedback::GetTransitionMapAddress());
+--- a/src/codegen/code-stub-assembler.h
++++ b/src/codegen/code-stub-assembler.h
+@@ -4616,6 +4616,11 @@
+ 
+   // Promise helpers
+   TNode<Uint32T> PromiseHookFlags();
++
++  // Increments the use counter {feature} (a v8::Isolate::UseCounterFeature as a
++  // Smi). Calls into the runtime only when the embedder has registered a use
++  // counter callback: without one, Isolate::CountUsage does nothing.
++  void IncrementUseCounter(TNode<Context> context, TNode<Smi> feature);
+   TNode<BoolT> HasAsyncEventDelegate();
+ #ifdef V8_ENABLE_JAVASCRIPT_PROMISE_HOOKS
+   TNode<BoolT> IsContextPromiseHookEnabled(TNode<Uint32T> flags);
+--- a/src/codegen/code-stub-assembler.cc
++++ b/src/codegen/code-stub-assembler.cc
+@@ -20068,6 +20068,20 @@
+     ExternalReference::promise_hook_flags_address(isolate())));
+ }
+ 
++void CodeStubAssembler::IncrementUseCounter(TNode<Context> context,
++                                            TNode<Smi> feature) {
++  // Builtins always run with a context and outside GC, so for them
++  // Isolate::CountUsage only forwards to the embedder's callback. Skip the
++  // runtime call when there is none.
++  Label done(this);
++  TNode<RawPtrT> callback = Load<RawPtrT>(ExternalConstant(
++      ExternalReference::use_counter_callback_address(isolate())));
++  GotoIf(WordEqual(callback, IntPtrConstant(0)), &done);
++  CallRuntime(Runtime::kIncrementUseCounter, context, feature);
++  Goto(&done);
++  BIND(&done);
++}
++
+ TNode<BoolT> CodeStubAssembler::IsIsolatePromiseHookEnabled(
+     TNode<Uint32T> flags) {
+ #ifdef V8_ENABLE_PROMISE_HOOKS
+--- a/src/torque/implementation-visitor.cc
++++ b/src/torque/implementation-visitor.cc
+@@ -814,9 +814,8 @@
+     DCHECK(signature.parameter_types.types[0] ==
+                TypeOracle::GetNativeContextType() ||
+            signature.parameter_types.types[0] == TypeOracle::GetContextType());
+-    csa_ccfile() << "  CodeStubAssembler(state_).CallRuntime("
+-                 << "Runtime::kIncrementUseCounter, parameter0, "
+-                 << "CodeStubAssembler(state_).SmiConstant("
++    csa_ccfile() << "  CodeStubAssembler(state_).IncrementUseCounter("
++                 << "parameter0, CodeStubAssembler(state_).SmiConstant("
+                  << *builtin->use_counter_name() << "));\n";
+   }
+ 
+--- a/test/unittests/api/usecounters-unittest.cc
++++ b/test/unittests/api/usecounters-unittest.cc
+@@ -440,6 +440,40 @@
+   global_use_counts = nullptr;
+ }
+ 
++// Builtins declared with @incrementUseCounter in Torque skip the runtime call
++// when no callback is registered; with one registered, every call still counts.
++TEST_F(UseCountersTest, TorqueBuiltinUseCounters) {
++  v8::Isolate* isolate = v8_isolate();
++  v8::HandleScope scope(isolate);
++  LocalContext env;
++  int use_counts[v8::Isolate::kUseCounterFeatureCount] = {};
++  global_use_counts = use_counts;
++
++  // No callback yet: the builtins run, nothing is counted.
++  CompileRun(
++      "for (let i = 0; i < 3; i++) Promise.withResolvers();"
++      "new Set([1]).union(new Set([2]));");
++  CHECK_EQ(0, use_counts[v8::Isolate::kPromiseWithResolvers]);
++  CHECK_EQ(0, use_counts[v8::Isolate::kSetMethods]);
++
++  // A callback registered after the builtins have run receives every call.
++  v8_isolate()->SetUseCounterCallback(MockUseCounterCallback);
++  CompileRun(
++      "for (let i = 0; i < 3; i++) Promise.withResolvers();"
++      "new Set([1]).union(new Set([2]));");
++  CHECK_EQ(3, use_counts[v8::Isolate::kPromiseWithResolvers]);
++  CHECK_EQ(1, use_counts[v8::Isolate::kSetMethods]);
++
++  // Cleared again: no counts, and the builtins still work.
++  v8_isolate()->SetUseCounterCallback(nullptr);
++  CHECK_EQ(1, CompileRun("Promise.withResolvers() instanceof Object ? 1 : 0")
++                  ->Int32Value(env.local())
++                  .FromJust());
++  CHECK_EQ(3, use_counts[v8::Isolate::kPromiseWithResolvers]);
++
++  global_use_counts = nullptr;
++}
++
+ }  // namespace usecounters_unittest
+ }  // namespace internal
+ }  // namespace v8
