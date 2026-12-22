@@ -12,9 +12,14 @@
 // Options (for testing a V8 patch against a baseline; see tools/use-counter-mac.js):
 //   --skip-patch <file>  don't apply patches/<file> this run (repeatable), e.g. to build a baseline without it
 //   --save-d8 <label>    copy the built d8 to build/d8.<label> (build/ is gitignored), so two builds can be compared
-//   --tests              also build unittests and d8 in out.gn/<platform>.test with V8's standard config plus
-//                        dcheck_always_on (not lo's args) and run tools/run-tests.py on unittests, mjsunit and the
-//                        test262 directories in TEST262_DIRS below; results in build/tests-<platform>.json
+//   --tests              also build v8_dump_build_config, v8_unittests and d8 in out.gn/<platform>.test with V8's
+//                        standard config plus dcheck_always_on (not lo's args) and run tools/run-tests.py on
+//                        unittests, mjsunit and the test262 directories in TEST262_DIRS below. Results:
+//                        build/tests-<platform>[-<label>].json (run-tests.py's own: only unexpected results), plus
+//                        .failures.txt (each failing test with the start of its output) and .names.txt (one name per
+//                        line). Exits 3 when tests failed, so callers can tell that apart from a build failure.
+//   --tests-label <l>    put <l> in those file names (e.g. patched, base), so two test runs don't overwrite each other
+//   --test-names <file>  with --tests: run only the tests named in <file> (one per line, as in .names.txt)
 //
 // Each run resets the checkout and re-applies every patch, which rewrites the patched files: one of them is a
 // widely included header, so a second run recompiles most of V8 even when nothing else changed.
@@ -24,9 +29,9 @@
 // (undoing any previously-applied patches) before patches are re-applied,
 // so repeated runs start from the same clean state CI would.
 
-import { existsSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync, openSync, closeSync, readFileSync, realpathSync, unlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join, dirname } from 'node:path'
+import { join, dirname, relative, basename } from 'node:path'
 
 const REPO_ROOT = new URL('..', import.meta.url).pathname
 const PATCHES_DIR = join(REPO_ROOT, 'patches')
@@ -35,7 +40,7 @@ const V8_DIR = join(REPO_ROOT, 'v8')
 
 function usageAndExit () {
   console.error('usage: node tools/build-mac-local.js <x64|arm64> [v8-version] [--skip-patch <file>]... ' +
-    '[--save-d8 <label>] [--tests]')
+    '[--save-d8 <label>] [--tests [--tests-label <label>] [--test-names <file>]]')
   process.exit(2)
 }
 
@@ -43,6 +48,8 @@ const positional = []
 const skipPatches = []
 let saveD8 = null
 let runTests = false
+let testsLabel = null
+let testNamesFile = null
 {
   const argv = process.argv.slice(2)
   for (let i = 0; i < argv.length; i++) {
@@ -50,8 +57,15 @@ let runTests = false
     if (a === '--skip-patch' && argv[i + 1]) skipPatches.push(argv[++i])
     else if (a === '--save-d8' && argv[i + 1]) saveD8 = argv[++i]
     else if (a === '--tests') runTests = true
+    else if (a === '--tests-label' && argv[i + 1]) testsLabel = argv[++i]
+    else if (a === '--test-names' && argv[i + 1]) testNamesFile = argv[++i]
     else if (a.startsWith('--')) usageAndExit()
     else positional.push(a)
+  }
+  if ((testsLabel || testNamesFile) && !runTests) usageAndExit()
+  if (testNamesFile && !existsSync(testNamesFile)) {
+    console.error(`--test-names ${testNamesFile}: no such file`)
+    process.exit(2)
   }
 }
 const platform = positional[0]
@@ -67,21 +81,25 @@ function run (cmd, args, opts = {}) {
   console.log(`\n$ ${cmd} ${args.join(' ')}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
   const result = spawnSync(cmd, args, { stdio: 'inherit', ...opts })
   if (result.status !== 0) {
-    console.error(`\nfailed: ${cmd} ${args.join(' ')} (exit ${result.status})`)
+    const why = result.error ? result.error.message : result.signal ? `killed by ${result.signal}` : `exit ${result.status}`
+    console.error(`\nfailed: ${cmd} ${args.join(' ')} (${why})`)
     process.exit(result.status ?? 1)
   }
 }
 
-// Same as run(), but returns captured stdout instead of streaming it -
-// for commands whose output we need to write to a file (e.g. `-t compdb`).
-function runCapture (cmd, args, opts = {}) {
-  console.log(`\n$ ${cmd} ${args.join(' ')}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
-  const result = spawnSync(cmd, args, { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', ...opts })
+// Same as run(), but stdout goes straight into {file} through a file descriptor, never into this process's memory:
+// spawnSync's captured output is capped at 1 MB (maxBuffer) and the child is killed past it, and V8's
+// `ninja -t compdb` output is tens of MB (failed with "exit null" on macOS, 2026-12-22).
+function runToFile (cmd, args, file, opts = {}) {
+  console.log(`\n$ ${cmd} ${args.join(' ')} > ${file}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
+  const fd = openSync(file, 'w')
+  const result = spawnSync(cmd, args, { stdio: ['inherit', fd, 'inherit'], ...opts })
+  closeSync(fd)
   if (result.status !== 0) {
-    console.error(`\nfailed: ${cmd} ${args.join(' ')} (exit ${result.status})`)
+    const why = result.error ? result.error.message : result.signal ? `killed by ${result.signal}` : `exit ${result.status}`
+    console.error(`\nfailed: ${cmd} ${args.join(' ')} (${why})`)
     process.exit(result.status ?? 1)
   }
-  return result.stdout
 }
 
 // Unlike build.yml's build-mac job (which pins a specific GitHub-runner-
@@ -101,6 +119,37 @@ if (env.DEVELOPER_DIR) {
 } else {
   const xcodeSelect = spawnSync('xcode-select', ['-p'], { encoding: 'utf8' })
   console.log(`DEVELOPER_DIR not set - using xcode-select's default: ${xcodeSelect.stdout?.trim() || '(unknown)'}`)
+}
+
+// Patches can touch files in nested git repos that gclient manages (15.9-target-march.patch edits build/, which is
+// its own repo inside v8/). `git checkout -f`/`git clean` in v8/ don't reach those, and `gclient sync` then
+// refuses a dependency with "You have uncommitted changes" (seen 2026-12-22). Restore every file any patch in
+// patches/ touches (applied or not, since an earlier run may have applied it) that lives in a nested repo.
+function revertPatchedFilesInNestedRepos () {
+  if (!existsSync(PATCHES_DIR)) return
+  const v8Real = realpathSync(V8_DIR)
+  for (const name of readdirSync(PATCHES_DIR).filter(f => f.includes('.patch'))) {
+    for (const m of readFileSync(join(PATCHES_DIR, name), 'utf8').matchAll(/^\+\+\+ b\/(\S+)/gm)) {
+      const file = join(V8_DIR, m[1])
+      let dir = dirname(file)
+      while (!existsSync(dir) && dir !== V8_DIR) dir = dirname(dir)
+      const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' })
+      if (top.status !== 0) continue
+      const repo = realpathSync(top.stdout.trim())
+      if (repo === v8Real) continue // the main checkout: handled by checkout -f / clean -fd above
+      const rel = relative(repo, realpathSync(dirname(file)) + '/' + basename(file))
+      const tracked = spawnSync('git', ['ls-files', '--error-unmatch', rel], { cwd: repo, stdio: 'ignore' }).status === 0
+      if (tracked) {
+        if (spawnSync('git', ['diff', '--quiet', '--', rel], { cwd: repo }).status !== 0) {
+          console.log(`reverting ${rel} in ${repo} (patched by ${name} in an earlier run)`)
+          run('git', ['checkout', '--', rel], { cwd: repo })
+        }
+      } else if (existsSync(file)) {
+        console.log(`removing ${rel} from ${repo} (created by ${name} in an earlier run)`)
+        unlinkSync(file)
+      }
+    }
+  }
 }
 
 // --- depot_tools ---
@@ -129,8 +178,14 @@ if (!existsSync(V8_DIR)) {
   run('git', ['checkout', `branch-heads/${v8Version}`], { cwd: V8_DIR, env })
 } else {
   console.log(`\n${V8_DIR} already exists - resetting to a clean branch-heads/${v8Version} instead of re-fetching`)
+  // A `fetch v8` that died in its first sync (e.g. googlesource's anonymous rate limit, HTTP 429
+  // RESOURCE_EXHAUSTED, seen 2026-12-21) can leave the v8 clone without branch-heads refs: fetch the one we need.
+  if (spawnSync('git', ['rev-parse', '--verify', '--quiet', `branch-heads/${v8Version}`], { cwd: V8_DIR, env }).status !== 0) {
+    run('git', ['fetch', 'origin', `+refs/branch-heads/${v8Version}:refs/remotes/branch-heads/${v8Version}`], { cwd: V8_DIR, env })
+  }
   run('git', ['checkout', '-f', `branch-heads/${v8Version}`], { cwd: V8_DIR, env })
   run('git', ['clean', '-fd'], { cwd: V8_DIR, env })
+  revertPatchedFilesInNestedRepos()
 }
 // Always (not just on a fresh clone): `gclient sync` is meant to be safely
 // re-runnable, no-opping on anything already up to date - and skipping it
@@ -170,8 +225,7 @@ run('gn', ['args', '--list', outDir], { cwd: V8_DIR, env })
 
 // compile_commands.json, for editor tooling (clangd etc) - regenerated
 // from scratch each run, so it always matches whatever's in outDir now.
-const compdb = runCapture('ninja', ['-C', outDir, '-t', 'compdb', 'cxx', 'cc'], { cwd: V8_DIR, env })
-writeFileSync(join(REPO_ROOT, 'compile_commands.json'), compdb)
+runToFile('ninja', ['-C', outDir, '-t', 'compdb', 'cxx', 'cc'], join(REPO_ROOT, 'compile_commands.json'), { cwd: V8_DIR, env })
 
 console.log(`\nbuilt: ${join(V8_DIR, outDir, 'obj/libv8_monolith.a')}`)
 console.log(`built: ${join(V8_DIR, outDir, 'd8')}`)
@@ -211,13 +265,43 @@ if (runTests) {
     ''
   ].join('\n'))
   run('gn', ['gen', testOut], { cwd: V8_DIR, env })
-  run('ninja', ['-C', testOut, 'unittests', 'd8'], { cwd: V8_DIR, env })
+  // v8_unittests is the binary of run-tests.py's "unittests" suite (test/unittests/testcfg.py). run-tests.py reads
+  // v8_build_config.json from the out dir, written by the v8_dump_build_config action: build it explicitly.
+  run('ninja', ['-C', testOut, 'v8_dump_build_config', 'v8_unittests', 'd8'], { cwd: V8_DIR, env })
   run('mkdir', ['-p', BUILD_DIR])
-  const results = join(BUILD_DIR, `tests-${platform}.json`)
-  // spawnSync, not run(): a failing test run should still report where the results are before exiting
-  console.log(`\n$ python3 tools/run-tests.py --outdir=${testOut} ... (results: ${results})`)
+  const base = join(BUILD_DIR, `tests-${platform}${testsLabel ? `-${testsLabel}` : ''}`)
+  const results = `${base}.json`
+  for (const f of [results, `${base}.failures.txt`, `${base}.names.txt`]) if (existsSync(f)) unlinkSync(f)
+  const selection = testNamesFile
+    ? readFileSync(testNamesFile, 'utf8').split('\n').map(s => s.trim()).filter(Boolean)
+    : ['unittests', 'mjsunit', ...TEST262_DIRS]
+  // spawnSync, not run(): a failing test run should still write its summary before exiting
+  console.log(`\n$ python3 tools/run-tests.py --outdir=${testOut} --progress=dots --json-test-results=${results} ` +
+    (testNamesFile ? `<${selection.length} tests from ${testNamesFile}>` : selection.join(' ')))
   const res = spawnSync('python3', ['tools/run-tests.py', `--outdir=${testOut}`, '--progress=dots',
-    `--json-test-results=${results}`, 'unittests', 'mjsunit', ...TEST262_DIRS], { cwd: V8_DIR, env, stdio: 'inherit' })
-  console.log(`\ntests: ${res.status === 0 ? 'all passed' : `run-tests.py exited ${res.status}`} (results: ${results})`)
-  if (res.status !== 0) process.exit(res.status ?? 1)
+    `--json-test-results=${results}`, ...selection], { cwd: V8_DIR, env, stdio: 'inherit' })
+  if (!existsSync(results)) {
+    console.error(`\ntests: run-tests.py exited ${res.status} without writing ${results}: see its output above`)
+    process.exit(1)
+  }
+  // run-tests.py's JSON lists only tests with unexpected results (and reruns); a test fails when its result isn't
+  // one of its expected outcomes
+  const json = JSON.parse(readFileSync(results, 'utf8'))
+  const failing = new Map()
+  for (const r of json.results || []) {
+    if ((r.expected || ['PASS']).includes(r.result)) continue
+    if (!failing.has(r.name)) failing.set(r.name, r)
+  }
+  writeFileSync(`${base}.names.txt`, [...failing.keys()].join('\n') + (failing.size ? '\n' : ''))
+  writeFileSync(`${base}.failures.txt`, [...failing.values()].map(r =>
+    `== ${r.name}  [${r.result}; expected ${(r.expected || []).join(',')}; variant ${r.variant || '?'}]\n` +
+    ((r.stderr || '') + (r.stdout || '')).split('\n').slice(0, 20).join('\n')).join('\n\n') + '\n')
+  console.log(`\ntests: ${json.test_total} run, ${failing.size} failing (run-tests.py exit ${res.status})`)
+  console.log(`results: ${results}\nfailing tests: ${base}.failures.txt (names: ${base}.names.txt)`)
+  if (failing.size) {
+    for (const name of [...failing.keys()].slice(0, 30)) console.log(`  ${name}`)
+    if (failing.size > 30) console.log(`  ... and ${failing.size - 30} more`)
+    process.exit(3)
+  }
+  if (res.status !== 0) { console.error('run-tests.py failed although no test did: see its output above'); process.exit(1) }
 }

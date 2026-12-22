@@ -31,9 +31,9 @@
 // and the v8 checkout is force-checked-out back to branch-heads/<version>
 // (undoing any previously-applied patches) before patches are re-applied.
 
-import { existsSync, readdirSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, writeFileSync, readFileSync, openSync, closeSync, realpathSync, unlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { join, dirname, relative, basename } from 'node:path'
 import { createHash } from 'node:crypto'
 
 const REPO_ROOT = new URL('..', import.meta.url).pathname
@@ -81,22 +81,59 @@ function run (cmd, args, opts = {}) {
   console.log(`\n$ ${cmd} ${args.join(' ')}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
   const result = spawnSync(cmd, args, { stdio: 'inherit', ...opts })
   if (result.status !== 0) {
-    console.error(`\nfailed: ${cmd} ${args.join(' ')} (exit ${result.status})`)
+    const why = result.error ? result.error.message : result.signal ? `killed by ${result.signal}` : `exit ${result.status}`
+    console.error(`\nfailed: ${cmd} ${args.join(' ')} (${why})`)
     process.exit(result.status ?? 1)
   }
 }
 
-function runCapture (cmd, args, opts = {}) {
-  console.log(`\n$ ${cmd} ${args.join(' ')}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
-  const result = spawnSync(cmd, args, { stdio: ['inherit', 'pipe', 'inherit'], encoding: 'utf8', ...opts })
+// Same as run(), but stdout goes straight into {file} through a file descriptor, never into this process's memory:
+// spawnSync's captured output is capped at 1 MB (maxBuffer) and the child is killed past it, and V8's
+// `ninja -t compdb` output is tens of MB (failed with "exit null" on macOS, 2026-12-22).
+function runToFile (cmd, args, file, opts = {}) {
+  console.log(`\n$ ${cmd} ${args.join(' ')} > ${file}${opts.cwd ? `  (in ${opts.cwd})` : ''}`)
+  const fd = openSync(file, 'w')
+  const result = spawnSync(cmd, args, { stdio: ['inherit', fd, 'inherit'], ...opts })
+  closeSync(fd)
   if (result.status !== 0) {
-    console.error(`\nfailed: ${cmd} ${args.join(' ')} (exit ${result.status})`)
+    const why = result.error ? result.error.message : result.signal ? `killed by ${result.signal}` : `exit ${result.status}`
+    console.error(`\nfailed: ${cmd} ${args.join(' ')} (${why})`)
     process.exit(result.status ?? 1)
   }
-  return result.stdout
 }
 
 const env = { ...process.env, PATH: `${DEPOT_TOOLS_DIR}:${process.env.PATH}` }
+
+// Patches can touch files in nested git repos that gclient manages (15.9-target-march.patch edits build/, which is
+// its own repo inside v8/). `git checkout -f`/`git clean` in v8/ don't reach those, and `gclient sync` then
+// refuses a dependency with "You have uncommitted changes" (seen 2026-12-22). Restore every file any patch in
+// patches/ touches (applied or not, since an earlier run may have applied it) that lives in a nested repo.
+function revertPatchedFilesInNestedRepos () {
+  if (!existsSync(PATCHES_DIR)) return
+  const v8Real = realpathSync(V8_DIR)
+  for (const name of readdirSync(PATCHES_DIR).filter(f => f.includes('.patch'))) {
+    for (const m of readFileSync(join(PATCHES_DIR, name), 'utf8').matchAll(/^\+\+\+ b\/(\S+)/gm)) {
+      const file = join(V8_DIR, m[1])
+      let dir = dirname(file)
+      while (!existsSync(dir) && dir !== V8_DIR) dir = dirname(dir)
+      const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf8' })
+      if (top.status !== 0) continue
+      const repo = realpathSync(top.stdout.trim())
+      if (repo === v8Real) continue // the main checkout: handled by checkout -f / clean -fd above
+      const rel = relative(repo, realpathSync(dirname(file)) + '/' + basename(file))
+      const tracked = spawnSync('git', ['ls-files', '--error-unmatch', rel], { cwd: repo, stdio: 'ignore' }).status === 0
+      if (tracked) {
+        if (spawnSync('git', ['diff', '--quiet', '--', rel], { cwd: repo }).status !== 0) {
+          console.log(`reverting ${rel} in ${repo} (patched by ${name} in an earlier run)`)
+          run('git', ['checkout', '--', rel], { cwd: repo })
+        }
+      } else if (existsSync(file)) {
+        console.log(`removing ${rel} from ${repo} (created by ${name} in an earlier run)`)
+        unlinkSync(file)
+      }
+    }
+  }
+}
 
 // --- depot_tools ---
 if (!existsSync(DEPOT_TOOLS_DIR)) {
@@ -124,6 +161,7 @@ if (!existsSync(V8_DIR)) {
   console.log(`\n${V8_DIR} already exists - resetting to a clean branch-heads/${v8Version} instead of re-fetching`)
   run('git', ['checkout', '-f', `branch-heads/${v8Version}`], { cwd: V8_DIR, env })
   run('git', ['clean', '-fd'], { cwd: V8_DIR, env })
+  revertPatchedFilesInNestedRepos()
 }
 run('gclient', ['sync', '-j', gclientJobs], { cwd: V8_DIR, env })
 
@@ -183,8 +221,7 @@ run('gn', ['args', '--list', outDir], { cwd: V8_DIR, env })
 
 // compile_commands.json, for editor tooling (clangd etc) - regenerated
 // from scratch each run, so it always matches whatever's in outDir now.
-const compdb = runCapture('ninja', ['-C', outDir, '-t', 'compdb', 'cxx', 'cc'], { cwd: V8_DIR, env })
-writeFileSync(join(REPO_ROOT, 'compile_commands.json'), compdb)
+runToFile('ninja', ['-C', outDir, '-t', 'compdb', 'cxx', 'cc'], join(REPO_ROOT, 'compile_commands.json'), { cwd: V8_DIR, env })
 
 console.log(`\nbuilt: ${join(V8_DIR, outDir, 'obj/libv8_monolith.a')}`)
 console.log(`built: ${join(V8_DIR, outDir, 'd8')}`)
