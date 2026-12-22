@@ -254,8 +254,14 @@ the right `a/`/`b/` format). Test it actually applies before committing:
     (as `promise_hook_flags_address` does) and calls the runtime only when one is set. Torque emits it for the
     annotation. A unit test (`UseCountersTest.TorqueBuiltinUseCounters`) covers counting with a callback, and
     registering and clearing one.
-  - **Status:** applies cleanly to 16.0 (`f5349d9e6`) and to main (`99177362a`). The first CI build is the first
-    compile. Meant for upstream too.
+  - **Status:**
+    - Applies cleanly to 16.0 (`f5349d9e6`) and to main (`99177362a`).
+    - Compiles on all five CI platforms (run 50680410504, 2026-12-21).
+    - macOS arm64 tests (2026-12-22, release+DCHECK): 23,186 tests (unittests, mjsunit, test262 built-ins). The only
+      failure was the patch's own new test, which tried to clear the set-once callback (fixed).
+    - Benchmark (M3 Max, ns per call, patched/base): `Promise.withResolvers` 0.79, `Promise.try` 0.66, `Set#union`
+      0.93, `toSorted` 0.94, iterator `map().toArray()` 0.93, control 1.00.
+    - Meant for upstream too.
   - **Why:** found profiling Node's Web Streams on lo: ~3% of a tee benchmark on arm64, via `Promise.withResolvers`
     per `read()`.
   - **Benchmark and tests on macOS:** `tools/use-counter-mac.js` (baseline and patched `d8`, V8's tests,
