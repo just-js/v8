@@ -23,6 +23,8 @@ waiting on/consuming a GitHub Actions run.
   Options for testing a patch against a baseline (2026-12-20):
   - `--skip-patch <file>` (repeatable): build without that `patches/*.patch`.
   - `--save-d8 <label>`: copies `d8` to `build/d8.<label>`.
+  - `--save-lib <label>`: copies `libv8_monolith.a` to `build/libv8_monolith.<label>.a`, and the patched `include/` to
+    `build/include.<label>/`, so lo can be built against exactly this V8 (jsbench's `mac-native.mjs`).
   - `--tests`: also builds `v8_dump_build_config`, `v8_unittests` and `d8` in `out.gn/<platform>.test` (V8's
     standard config with `dcheck_always_on`, not lo's args) and runs `tools/run-tests.py` on `unittests`,
     `mjsunit` and selected test262 directories.
@@ -46,6 +48,7 @@ waiting on/consuming a GitHub Actions run.
   node tools/use-counter-mac.js                    # arm64, 16.0, everything; log in build/use-counter.log
   node tools/use-counter-mac.js --bench-only --runs 7               # benchmark only, saved d8s
   node tools/use-counter-mac.js --tests-only                        # tests only (steps 2 and 4)
+  node tools/use-counter-mac.js --builds-only                       # both builds, no tests or benchmark
   ```
 - **[`bench-use-counters.js`](bench-use-counters.js)** - micro-benchmark of builtins with Torque's
   `@incrementUseCounter` (`Promise.withResolvers`, `Promise.try`, `Set#union`, `toSorted`, iterator helpers),

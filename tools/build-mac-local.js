@@ -12,6 +12,8 @@
 // Options (for testing a V8 patch against a baseline; see tools/use-counter-mac.js):
 //   --skip-patch <file>  don't apply patches/<file> this run (repeatable), e.g. to build a baseline without it
 //   --save-d8 <label>    copy the built d8 to build/d8.<label> (build/ is gitignored), so two builds can be compared
+//   --save-lib <label>   copy obj/libv8_monolith.a to build/libv8_monolith.<label>.a and the (patched) include/ to
+//                        build/include.<label>/, so an embedder (lo) can be built against exactly this V8
 //   --tests              also build v8_dump_build_config, v8_unittests and d8 in out.gn/<platform>.test with V8's
 //                        standard config plus dcheck_always_on (not lo's args) and run tools/run-tests.py on
 //                        unittests, mjsunit and the test262 directories in TEST262_DIRS below. Results:
@@ -40,13 +42,14 @@ const V8_DIR = join(REPO_ROOT, 'v8')
 
 function usageAndExit () {
   console.error('usage: node tools/build-mac-local.js <x64|arm64> [v8-version] [--skip-patch <file>]... ' +
-    '[--save-d8 <label>] [--tests [--tests-label <label>] [--test-names <file>]]')
+    '[--save-d8 <label>] [--save-lib <label>] [--tests [--tests-label <label>] [--test-names <file>]]')
   process.exit(2)
 }
 
 const positional = []
 const skipPatches = []
 let saveD8 = null
+let saveLib = null
 let runTests = false
 let testsLabel = null
 let testNamesFile = null
@@ -56,6 +59,7 @@ let testNamesFile = null
     const a = argv[i]
     if (a === '--skip-patch' && argv[i + 1]) skipPatches.push(argv[++i])
     else if (a === '--save-d8' && argv[i + 1]) saveD8 = argv[++i]
+    else if (a === '--save-lib' && argv[i + 1]) saveLib = argv[++i]
     else if (a === '--tests') runTests = true
     else if (a === '--tests-label' && argv[i + 1]) testsLabel = argv[++i]
     else if (a === '--test-names' && argv[i + 1]) testNamesFile = argv[++i]
@@ -236,6 +240,15 @@ if (saveD8) {
   run('mkdir', ['-p', BUILD_DIR])
   run('cp', [join(V8_DIR, outDir, 'd8'), join(BUILD_DIR, `d8.${saveD8}`)])
   console.log(`saved: ${join(BUILD_DIR, `d8.${saveD8}`)}`)
+}
+// --save-lib: the monolith plus the headers it was built with (patched: lo's 15.3-cfunctioninfo patch changes
+// include/v8-fast-api-calls.h), so an embedder such as lo can be built against exactly this V8
+if (saveLib) {
+  run('mkdir', ['-p', BUILD_DIR])
+  run('cp', [join(V8_DIR, outDir, 'obj/libv8_monolith.a'), join(BUILD_DIR, `libv8_monolith.${saveLib}.a`)])
+  run('rm', ['-rf', join(BUILD_DIR, `include.${saveLib}`)])
+  run('cp', ['-R', join(V8_DIR, 'include'), join(BUILD_DIR, `include.${saveLib}`)])
+  console.log(`saved: ${join(BUILD_DIR, `libv8_monolith.${saveLib}.a`)} and ${join(BUILD_DIR, `include.${saveLib}`)}/`)
 }
 
 // --- tests (--tests) ---

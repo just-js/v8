@@ -1,6 +1,7 @@
 // Test and benchmark patches/16.0-use-counter-skip-without-callback.patch on macOS, natively, in one command:
-//   1. baseline build: build-mac-local.js without the patch; d8 saved as build/d8.base
-//   2. patched build + tests: build-mac-local.js with it; d8 saved as build/d8.patched; V8's tests (unittests, mjsunit
+//   1. baseline build: build-mac-local.js without the patch; d8 saved as build/d8.base, the monolith and headers as
+//      build/libv8_monolith.base.a and build/include.base/ (for building lo against it: jsbench's mac-native.mjs)
+//   2. patched build + tests: build-mac-local.js with it; d8, monolith and headers saved with the label "patched"; V8's tests (unittests, mjsunit
 //      and the test262 directories of the affected builtins) in a release+DCHECK build, results labelled "patched"
 //   3. benchmark: tools/bench-use-counters.js on both d8s, alternating, RUNS times each
 //   4. only if step 2 had failing tests: rebuild the test configuration WITHOUT the patch and rerun just those tests
@@ -12,6 +13,7 @@
 //     (default)      steps 1-5
 //     --bench-only   step 3 and the report, against the d8s saved by an earlier run
 //     --tests-only   steps 2 and 4 and the report (no baseline build, no benchmark)
+//     --builds-only  steps 1 and 2 without tests: the d8s, monoliths and headers only (used by jsbench's mac-native.mjs)
 //   Set GCLIENT_JOBS=2 if googlesource rate-limits the dependency sync (HTTP 429).
 //
 // Each build step resets the checkout and re-applies the patches (build-mac-local.js), so the patched and baseline
@@ -29,17 +31,21 @@ const BUILD = join(REPO_ROOT, 'tools', 'build-mac-local.js')
 const positional = []
 let benchOnly = false
 let testsOnly = false
+let buildsOnly = false
 let runs = 5
 {
   const argv = process.argv.slice(2)
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--bench-only') benchOnly = true
     else if (argv[i] === '--tests-only') testsOnly = true
+    else if (argv[i] === '--builds-only') buildsOnly = true
     else if (argv[i] === '--runs' && argv[i + 1]) runs = Number(argv[++i])
     else if (argv[i].startsWith('--')) { console.error(`unknown option ${argv[i]}`); process.exit(2) }
     else positional.push(argv[i])
   }
-  if (benchOnly && testsOnly) { console.error('--bench-only and --tests-only exclude each other'); process.exit(2) }
+  if ([benchOnly, testsOnly, buildsOnly].filter(Boolean).length > 1) {
+    console.error('--bench-only, --tests-only and --builds-only exclude each other'); process.exit(2)
+  }
 }
 const platform = positional[0] || 'arm64'
 const v8Version = positional[1] || '16.0'
@@ -78,7 +84,7 @@ const report = []
 
 // --- 1. baseline build ---
 if (!benchOnly && !testsOnly) {
-  if (step('1/5 baseline build (without the patch)', [BUILD, platform, v8Version, '--skip-patch', PATCH, '--save-d8', 'base']) !== 0) {
+  if (step('1/5 baseline build (without the patch)', [BUILD, platform, v8Version, '--skip-patch', PATCH, '--save-d8', 'base', '--save-lib', 'base']) !== 0) {
     console.error('\nbaseline build failed: stopping (the error is above)'); process.exit(1)
   }
 }
@@ -86,8 +92,15 @@ if (!benchOnly && !testsOnly) {
 // --- 2. patched build + tests ---
 let testVerdict = null
 if (!benchOnly) {
+  if (buildsOnly) {
+    if (step('2/5 patched build (--builds-only: no tests)', [BUILD, platform, v8Version, '--save-d8', 'patched', '--save-lib', 'patched']) !== 0) {
+      console.error('\npatched build failed: stopping (the error is above)'); process.exit(1)
+    }
+    console.log(`\n--builds-only: done in ${((Date.now() - t0All) / 60000).toFixed(1)} min (build/d8.*, build/libv8_monolith.*.a, build/include.*/)`)
+    process.exit(0)
+  }
   const status = step('2/5 patched build + tests',
-    [BUILD, platform, v8Version, '--save-d8', 'patched', '--tests', '--tests-label', 'patched'])
+    [BUILD, platform, v8Version, '--save-d8', 'patched', '--save-lib', 'patched', '--tests', '--tests-label', 'patched'])
   const names = readNames('patched')
   if (names === null) {
     // no summary written: the build or the test runner itself failed (build-mac-local.js printed why)

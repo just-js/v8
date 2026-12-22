@@ -29,6 +29,32 @@ the right `a/`/`b/` format). Test it actually applies before committing:
 
 ## current
 
+- **[`16.0-use-counter-skip-without-callback.patch`](16.0-use-counter-skip-without-callback.patch)**
+  (2026-12-20; proven 2026-12-22). Builtins declared with Torque's `@incrementUseCounter` call `Runtime::kIncrementUseCounter` in C++
+  on every call, even when the embedder registered no use-counter callback (lo, d8 and Node register none), in which
+  case the call does nothing.
+  - **Affected builtins:** `Promise.withResolvers`, `Promise.try`, `Promise.any`, Set methods, iterator helpers,
+    `toSorted`, and about 40 in all.
+  - **The change:** `CodeStubAssembler::IncrementUseCounter` checks the callback through a new `ExternalReference`
+    (as `promise_hook_flags_address` does) and calls the runtime only when one is set. Torque emits it for the
+    annotation. A unit test (`UseCountersTest.TorqueBuiltinUseCounters`) checks: no counting without a callback,
+    and every call counted once one is registered (the callback is set-once, so there is no clearing case).
+  - **Status:**
+    - Applies cleanly to 16.0 (`f5349d9e6`) and to main (`99177362a`).
+    - Compiles on all five CI platforms (run 50680410504, 2026-12-21).
+    - macOS arm64 tests (2026-12-22, release+DCHECK): **all 23,186 pass** (unittests, mjsunit, test262 built-ins).
+      The first run's only failure was the patch's own new test, which tried to clear the set-once callback; fixed.
+    - Benchmark (M3 Max, ns per call, patched/base; three runs agree): `Promise.withResolvers` 0.79,
+      `Promise.try` 0.66-0.67, `Set#union` 0.93, `toSorted` 0.94, iterator `map().toArray()` 0.93, control
+      `Promise.resolve` 0.98-1.00.
+    - Meant for upstream too.
+  - **Why:** found profiling Node's Web Streams on lo: ~3% of a tee benchmark on arm64, via `Promise.withResolvers`
+    per `read()`.
+  - **Benchmark and tests on macOS:** `tools/use-counter-mac.js` (baseline and patched `d8`, V8's tests,
+    `tools/bench-use-counters.js`).
+  - **Ships in the 16.0 release (2027-01-05).** Retire it (rename to `.obsolete-at-<version>`) once upstream has an
+    equivalent; tools/check-patches.js will flag it when it stops applying.
+
 - **[`15.9-target-march.patch`](15.9-target-march.patch)** — adds a GN
   arg, `target_march`, that sets the oldest CPU the built library runs on.
   Chromium has no args.gn option for extra compiler flags: x64 always gets
@@ -241,33 +267,6 @@ the right `a/`/`b/` format). Test it actually applies before committing:
   `branch-heads/15.2` checkout (not just the same working copy already
   used to derive it) before replacing the old file - confirmed via
   `tools/check-patches.js 15.2` reporting both patches clean afterward.
-
-## under test (applied, not yet proven)
-
-- **[`16.0-use-counter-skip-without-callback.patch`](16.0-use-counter-skip-without-callback.patch)**
-  (2026-12-20; enabled the same day for a first CI build). Builtins declared with Torque's `@incrementUseCounter` call `Runtime::kIncrementUseCounter` in C++
-  on every call, even when the embedder registered no use-counter callback (lo, d8 and Node register none), in which
-  case the call does nothing.
-  - **Affected builtins:** `Promise.withResolvers`, `Promise.try`, `Promise.any`, Set methods, iterator helpers,
-    `toSorted`, and about 40 in all.
-  - **The change:** `CodeStubAssembler::IncrementUseCounter` checks the callback through a new `ExternalReference`
-    (as `promise_hook_flags_address` does) and calls the runtime only when one is set. Torque emits it for the
-    annotation. A unit test (`UseCountersTest.TorqueBuiltinUseCounters`) covers counting with a callback, and
-    registering and clearing one.
-  - **Status:**
-    - Applies cleanly to 16.0 (`f5349d9e6`) and to main (`99177362a`).
-    - Compiles on all five CI platforms (run 50680410504, 2026-12-21).
-    - macOS arm64 tests (2026-12-22, release+DCHECK): 23,186 tests (unittests, mjsunit, test262 built-ins). The only
-      failure was the patch's own new test, which tried to clear the set-once callback (fixed).
-    - Benchmark (M3 Max, ns per call, patched/base): `Promise.withResolvers` 0.79, `Promise.try` 0.66, `Set#union`
-      0.93, `toSorted` 0.94, iterator `map().toArray()` 0.93, control 1.00.
-    - Meant for upstream too.
-  - **Why:** found profiling Node's Web Streams on lo: ~3% of a tee benchmark on arm64, via `Promise.withResolvers`
-    per `read()`.
-  - **Benchmark and tests on macOS:** `tools/use-counter-mac.js` (baseline and patched `d8`, V8's tests,
-    `tools/bench-use-counters.js`).
-  - **To disable:** rename it out of the glob (e.g. back to `.untested`) if CI or the tests fail and the fix isn't
-    quick: it would otherwise ship in the 16.0 release on 2027-01-05.
 
 ## obsoleted
 
